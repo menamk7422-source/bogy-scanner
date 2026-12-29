@@ -7,12 +7,16 @@
 <script src="https://cdnjs.cloudflare.com/ajax/libs/html5-qrcode/2.3.8/html5-qrcode.min.js"></script>
 <style>
 body{margin:0;padding:14px;background:#0b1a33;color:#fff;font-family:Segoe UI,Tahoma,Arial,sans-serif;text-align:center}
-input,button{box-sizing:border-box;width:100%;max-width:420px;padding:13px;margin:5px auto;display:block;border-radius:10px;border:0;font-size:16px}
-button{background:#1f6feb;color:#fff;font-weight:bold}
+input,button,select,.button{box-sizing:border-box;width:100%;max-width:420px;padding:13px;margin:5px auto;display:block;border-radius:10px;border:0;font-size:16px}
+button,.button{background:#1f6feb;color:#fff;font-weight:bold;text-decoration:none}
+button.plain{background:#2a3b5c}button.danger{background:#b3261e}
 [hidden]{display:none!important}
 #app{display:none}#reader{max-width:420px;margin:8px auto}
 #result{position:fixed;inset:0;display:none;flex-direction:column;justify-content:center;font-size:28px;padding:20px;font-weight:bold;z-index:9}
 h2{color:#e0a93b}
+details{max-width:420px;margin:12px auto;background:#12264a;border-radius:10px;padding:10px}
+summary{cursor:pointer;font-weight:bold;color:#e0a93b}
+.user{display:flex;gap:8px;align-items:center}.user span{flex:1}.user button{width:auto;padding:8px 14px}
 </style>
 </head>
 <body>
@@ -28,7 +32,30 @@ h2{color:#e0a93b}
 <input id="manual" placeholder="أو اكتب الكود" dir="ltr" autocomplete="off">
 <button id="check">تأكيد الكود</button>
 <p id="count"></p>
-<button id="admin" hidden>لوحة الأدمن</button>
+<div id="admin" hidden>
+<details>
+<summary>توليد تيكتات</summary>
+<input id="amount" type="number" min="1" max="3000" placeholder="العدد">
+<select id="type"><option>طالب</option><option>مرافق</option></select>
+<button id="generate">ولّد تيكتات جديدة</button>
+<button id="export" class="plain">نزّل كل أكواد النوع ده</button>
+<a id="download" class="button" style="display:none">⬇️ نزّل الملف لبرنامج بوجي</a>
+</details>
+<details>
+<summary>شيل تسجيل تذكرة</summary>
+<input id="resetCode" placeholder="كود التذكرة" dir="ltr">
+<button id="find" class="plain">دوّر عليها</button>
+<p id="found"></p>
+<button id="reset" class="danger" style="display:none">امسح تسجيل دخولها</button>
+</details>
+<details id="usersBox">
+<summary>يوزرات البوابة (مسح بس)</summary>
+<input id="newName" placeholder="اسم المستخدم" autocomplete="off">
+<input id="newPassword" type="password" placeholder="كلمة السر (6 على الأقل)" autocomplete="new-password">
+<button id="add">ضيف يوزر</button>
+<div id="users"></div>
+</details>
+</div>
 <button id="logout">خروج</button>
 </section>
 <div id="result"></div>
@@ -40,85 +67,158 @@ try { me = JSON.parse(sessionStorage.getItem('bogy')); } catch (e) {}
 
 // text/plain keeps the request "simple", which is what Apps Script accepts from another site
 async function api(fn, ...args) {
-  const reply = await (await fetch(API, {method: 'POST', headers: {'Content-Type': 'text/plain;charset=utf-8'},
-    body: JSON.stringify({fn, args})})).json();
-  if (reply.error) throw new Error(reply.error);
-  return reply.result;
+const reply = await (await fetch(API, {method: 'POST', headers: {'Content-Type': 'text/plain;charset=utf-8'},
+body: JSON.stringify({fn, args})})).json();
+if (reply.error) throw new Error(reply.error);
+return reply.result;
 }
 
-function show(color, lines) {
-  const box = $('result');
-  box.replaceChildren(...lines.filter(Boolean).map(t => Object.assign(document.createElement('div'), {textContent: t})));
-  box.style.background = color; box.style.display = 'flex';
-  return new Promise(done => {
-    const close = () => { clearTimeout(timer); box.style.display = 'none'; done(); };
-    const timer = setTimeout(close, color === '#178a3a' ? 1500 : 3500);
-    box.onclick = close;
-  });
+function show(color, lines, action) {
+const box = $('result');
+box.replaceChildren(...lines.filter(Boolean).map(t => Object.assign(document.createElement('div'), {textContent: t})));
+box.style.background = color; box.style.display = 'flex';
+return new Promise(done => {
+let timer = null;
+const close = () => { clearTimeout(timer); box.style.display = 'none'; box.onclick = null; done(); };
+if (action) {
+const button = Object.assign(document.createElement('button'), {textContent: action.label, className: 'plain'});
+button.onclick = e => { e.stopPropagation(); close(); action.run(); };
+box.appendChild(button);
+} else timer = setTimeout(close, color === '#178a3a' ? 1500 : 4000);
+box.onclick = close;
+});
 }
 
 async function check(code) {
-  code = String(code || '').trim();
-  if (busy || !code || !me) return;
-  busy = true; $('count').textContent = 'بيتأكد...';
-  try {
-    const r = await api('scan', me.token, code);
-    if (r.status === 'ok') { entered++; navigator.vibrate?.(100); await show('#178a3a', ['✅ ادخل', r.name || r.code, r.type]); }
-    else {
-      navigator.vibrate?.([200, 100, 200]);
-      await show('#b3261e', r.status === 'used'
-        ? ['⛔ اتمسحت قبل كده', r.name || r.code, 'الساعة ' + r.time, 'بواسطة ' + r.by]
-        : ['❌ تذكرة غير صحيحة', r.code]);
-    }
-  } catch (e) {
-    last = '';  // let the same ticket be read again
-    if (e.message.includes('LOGIN')) { leave(); await show('#8a5a00', ['الجلسة خلصت، ادخل تاني']); }
-    else await show('#8a5a00', [e.message.replace(/^Error: /, '') || 'مفيش اتصال']);
-  }
-  $('count').textContent = 'دخل من الجهاز ده: ' + entered;
-  busy = false;
+code = String(code || '').trim();
+if (busy || !code || !me) return;
+busy = true; $('count').textContent = 'بيتأكد...';
+try {
+const r = await api('scan', me.token, code);
+if (r.status === 'ok') { entered++; navigator.vibrate?.(100); await show('#178a3a', ['✅ ادخل', r.name || r.code, r.type]); }
+else {
+navigator.vibrate?.([200, 100, 200]);
+await show('#b3261e', r.status === 'used'
+? ['⛔ اتمسحت قبل كده', r.name || r.code, 'الساعة ' + r.time, 'بواسطة ' + r.by]
+: ['❌ تذكرة غير صحيحة', r.code],
+r.status === 'used' && me.role === 'admin' ? {label: 'امسح التسجيل ده', run: () => remove(r.code)} : null);
+}
+} catch (e) {
+last = ''; // let the same ticket be read again
+if (e.message.includes('LOGIN')) { leave(); await show('#8a5a00', ['الجلسة خلصت، ادخل تاني']); }
+else await show('#8a5a00', [e.message.replace(/^Error: /, '') || 'مفيش اتصال']);
+}
+$('count').textContent = 'دخل من الجهاز ده: ' + entered;
+busy = false;
 }
 
 async function start() {
-  $('login').style.display = 'none'; $('app').style.display = 'block';
-  $('who').textContent = me.name;
-  $('admin').hidden = me.role !== 'admin';
-  try {
-    camera = new Html5Qrcode('reader', {formatsToSupport: [Html5QrcodeSupportedFormats.QR_CODE,
-      Html5QrcodeSupportedFormats.CODE_128]});
-    await camera.start({facingMode: 'environment'}, {fps: 10}, text => {
-      if (busy || text === last) return;
-      last = text; setTimeout(() => { if (last === text) last = ''; }, 6000);
-      check(text);
-    });
-  } catch (e) {
-    camera = null;
-    $('reader').textContent = 'الكاميرا مش شغالة. وافق على إذن الكاميرا وافتح الصفحة تاني.';
-  }
+$('login').style.display = 'none'; $('app').style.display = 'block';
+$('who').textContent = me.name;
+$('admin').hidden = me.role !== 'admin';
+try {
+camera = new Html5Qrcode('reader', {formatsToSupport: [Html5QrcodeSupportedFormats.QR_CODE,
+Html5QrcodeSupportedFormats.CODE_128]});
+await camera.start({facingMode: 'environment'}, {fps: 10}, text => {
+if (busy || text === last) return;
+last = text; setTimeout(() => { if (last === text) last = ''; }, 6000);
+check(text);
+});
+} catch (e) {
+camera = null;
+$('reader').textContent = 'الكاميرا مش شغالة. وافق على إذن الكاميرا وافتح الصفحة تاني.';
+}
 }
 
 function leave() {
-  me = null; sessionStorage.removeItem('bogy');
-  if (camera) camera.stop().catch(() => {});
-  camera = null;
-  $('app').style.display = 'none'; $('login').style.display = 'block';
+me = null; sessionStorage.removeItem('bogy');
+if (camera) camera.stop().catch(() => {});
+camera = null;
+$('users').replaceChildren(); $('download').style.display = 'none';
+$('found').textContent = ''; $('reset').style.display = 'none';
+$('app').style.display = 'none'; $('login').style.display = 'block';
+}
+
+async function call(fn, ...args) {
+try { return await api(fn, me.token, ...args); }
+catch (error) {
+if (error.message.includes('LOGIN')) { leave(); throw new Error('الجلسة خلصت، ادخل تاني'); }
+throw error;
+}
+}
+const warn = error => show('#8a5a00', [String(error.message || 'مفيش اتصال').replace(/^Error: /, '')]);
+
+async function remove(code) {
+if (!confirm('تمسح تسجيل دخول التذكرة ' + code + '؟')) return;
+try {
+const done = await call('resetEntry', code);
+await show(done ? '#178a3a' : '#b3261e', [done ? 'اتمسح التسجيل ✔' : 'الكود مش موجود']);
+$('reset').style.display = 'none'; $('found').textContent = '';
+} catch (error) { warn(error); }
+}
+
+function offer(csv, name) {
+const link = $('download');
+if (link.href) URL.revokeObjectURL(link.href);
+link.href = URL.createObjectURL(new Blob(['\ufeff' + csv], {type: 'text/csv;charset=utf-8'}));
+link.download = name;
+link.style.display = 'block';
+}
+
+async function working(button, work) {
+button.disabled = true;
+try { await work(); } catch (error) { warn(error); }
+button.disabled = false;
+}
+
+function listUsers(names) {
+$('users').replaceChildren(...names.map(name => {
+const row = Object.assign(document.createElement('div'), {className: 'user'});
+const del = Object.assign(document.createElement('button'), {textContent: 'حذف', className: 'danger'});
+del.onclick = () => confirm('تحذف ' + name + '؟') && working(del, async () => listUsers(await call('removeGateUser', name)));
+row.append(Object.assign(document.createElement('span'), {textContent: name}), del);
+return row;
+}));
 }
 
 $('login').onsubmit = async e => {
-  e.preventDefault();
-  $('enter').disabled = true; $('enter').textContent = 'بيدخل...';
-  try {
-    me = await api('login', $('name').value, $('password').value);
-    $('password').value = '';
-    sessionStorage.setItem('bogy', JSON.stringify(me));
-    await start();
-  } catch (error) { show('#8a5a00', [error.message.replace(/^Error: /, '')]); }
-  $('enter').disabled = false; $('enter').textContent = 'دخول';
+e.preventDefault();
+$('enter').disabled = true; $('enter').textContent = 'بيدخل...';
+try {
+me = await api('login', $('name').value, $('password').value);
+$('password').value = '';
+sessionStorage.setItem('bogy', JSON.stringify(me));
+await start();
+} catch (error) { warn(error); }
+$('enter').disabled = false; $('enter').textContent = 'دخول';
 };
 $('logout').onclick = leave;
-$('admin').onclick = () => { location.href = API; };
 $('check').onclick = () => { check($('manual').value); $('manual').value = ''; };
 $('manual').onkeydown = e => { if (e.key === 'Enter') $('check').click(); };
+$('generate').onclick = () => {
+const amount = Number($('amount').value), type = $('type').value;
+if (!(amount >= 1) || !confirm('تولّد ' + amount + ' تذكرة ' + type + '؟')) return;
+working($('generate'), async () => {
+offer(await call('generateTickets', amount, type), 'bogy-' + (type === 'طالب' ? 'students' : 'guests') + '-new.csv');
+$('amount').value = '';
+});
+};
+$('export').onclick = () => working($('export'), async () => {
+const type = $('type').value;
+offer(await call('exportTickets', type), 'bogy-' + (type === 'طالب' ? 'students' : 'guests') + '-all.csv');
+});
+$('find').onclick = () => working($('find'), async () => {
+const r = await call('lookup', $('resetCode').value);
+$('found').textContent = !r ? 'الكود مش موجود'
+: (r.name || r.code) + ' — ' + r.type + ' — ' + (r.time ? 'دخل الساعة ' + r.time + ' (' + r.by + ')' : 'لسه مدخلش');
+$('reset').style.display = r && r.time ? 'block' : 'none';
+$('reset').onclick = () => remove(r.code);
+});
+$('add').onclick = () => working($('add'), async () => {
+listUsers(await call('addGateUser', $('newName').value, $('newPassword').value));
+$('newName').value = $('newPassword').value = '';
+});
+$('usersBox').ontoggle = () => { if ($('usersBox').open && me) call('listUsers').then(listUsers, warn); };
 if (me) start();
 </script>
 </body>
