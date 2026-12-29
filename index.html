@@ -9,6 +9,7 @@
 body{margin:0;padding:14px;background:#0b1a33;color:#fff;font-family:Segoe UI,Tahoma,Arial,sans-serif;text-align:center}
 input,button{box-sizing:border-box;width:100%;max-width:420px;padding:13px;margin:5px auto;display:block;border-radius:10px;border:0;font-size:16px}
 button{background:#1f6feb;color:#fff;font-weight:bold}
+[hidden]{display:none!important}
 #app{display:none}#reader{max-width:420px;margin:8px auto}
 #result{position:fixed;inset:0;display:none;flex-direction:column;justify-content:center;font-size:28px;padding:20px;font-weight:bold;z-index:9}
 h2{color:#e0a93b}
@@ -27,6 +28,7 @@ h2{color:#e0a93b}
 <input id="manual" placeholder="أو اكتب الكود" dir="ltr" autocomplete="off">
 <button id="check">تأكيد الكود</button>
 <p id="count"></p>
+<button id="admin" hidden>لوحة الأدمن</button>
 <button id="logout">خروج</button>
 </section>
 <div id="result"></div>
@@ -80,6 +82,7 @@ async function check(code) {
 async function start() {
   $('login').style.display = 'none'; $('app').style.display = 'block';
   $('who').textContent = me.name;
+  $('admin').hidden = me.role !== 'admin';
   try {
     camera = new Html5Qrcode('reader', {formatsToSupport: [Html5QrcodeSupportedFormats.QR_CODE,
       Html5QrcodeSupportedFormats.CODE_128]});
@@ -113,6 +116,7 @@ $('login').onsubmit = async e => {
   $('enter').disabled = false; $('enter').textContent = 'دخول';
 };
 $('logout').onclick = leave;
+$('admin').onclick = () => { location.href = API; };
 $('check').onclick = () => { check($('manual').value); $('manual').value = ''; };
 $('manual').onkeydown = e => { if (e.key === 'Enter') $('check').click(); };
 if (me) start();
