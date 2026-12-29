@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bogy Tickets — البوابة</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/html5-qrcode/2.3.8/html5-qrcode.min.js"></script>
+<style>
+body{margin:0;padding:14px;background:#0b1a33;color:#fff;font-family:Segoe UI,Tahoma,Arial,sans-serif;text-align:center}
+input,button{box-sizing:border-box;width:100%;max-width:420px;padding:13px;margin:5px auto;display:block;border-radius:10px;border:0;font-size:16px}
+button{background:#1f6feb;color:#fff;font-weight:bold}
+#app{display:none}#reader{max-width:420px;margin:8px auto}
+#result{position:fixed;inset:0;display:none;flex-direction:column;justify-content:center;font-size:28px;padding:20px;font-weight:bold;z-index:9}
+h2{color:#e0a93b}
+</style>
+</head>
+<body>
+<h2>🎟️ Bogy Tickets</h2>
+<form id="login">
+<input id="name" placeholder="اسم المستخدم" autocomplete="username">
+<input id="password" type="password" placeholder="كلمة السر" autocomplete="current-password">
+<button id="enter">دخول</button>
+</form>
+<section id="app">
+<p id="who"></p>
+<div id="reader"></div>
+<input id="manual" placeholder="أو اكتب الكود" dir="ltr" autocomplete="off">
+<button id="check">تأكيد الكود</button>
+<p id="count"></p>
+<button id="logout">خروج</button>
+</section>
+<div id="result"></div>
+<script>
+const API = 'https://script.google.com/macros/s/AKfycbyO4g4gtO3jQXkM5T27L-mBz3PV_8eVkbxHwplafNiCZRR7t0AXba68Z8tQTbYpxAQ/exec';
+const $ = id => document.getElementById(id);
+let me = null, busy = false, entered = 0, camera = null, last = '';
+try { me = JSON.parse(sessionStorage.getItem('bogy')); } catch (e) {}
+
+// text/plain keeps the request "simple", which is what Apps Script accepts from another site
+async function api(fn, ...args) {
+  const reply = await (await fetch(API, {method: 'POST', headers: {'Content-Type': 'text/plain;charset=utf-8'},
+    body: JSON.stringify({fn, args})})).json();
+  if (reply.error) throw new Error(reply.error);
+  return reply.result;
+}
+
+function show(color, lines) {
+  const box = $('result');
+  box.replaceChildren(...lines.filter(Boolean).map(t => Object.assign(document.createElement('div'), {textContent: t})));
+  box.style.background = color; box.style.display = 'flex';
+  return new Promise(done => {
+    const close = () => { clearTimeout(timer); box.style.display = 'none'; done(); };
+    const timer = setTimeout(close, color === '#178a3a' ? 1500 : 3500);
+    box.onclick = close;
+  });
+}
+
+async function check(code) {
+  code = String(code || '').trim();
+  if (busy || !code || !me) return;
+  busy = true; $('count').textContent = 'بيتأكد...';
+  try {
+    const r = await api('scan', me.token, code);
+    if (r.status === 'ok') { entered++; navigator.vibrate?.(100); await show('#178a3a', ['✅ ادخل', r.name || r.code, r.type]); }
+    else {
+      navigator.vibrate?.([200, 100, 200]);
+      await show('#b3261e', r.status === 'used'
+        ? ['⛔ اتمسحت قبل كده', r.name || r.code, 'الساعة ' + r.time, 'بواسطة ' + r.by]
+        : ['❌ تذكرة غير صحيحة', r.code]);
+    }
+  } catch (e) {
+    last = '';  // let the same ticket be read again
+    if (e.message.includes('LOGIN')) { leave(); await show('#8a5a00', ['الجلسة خلصت، ادخل تاني']); }
+    else await show('#8a5a00', [e.message.replace(/^Error: /, '') || 'مفيش اتصال']);
+  }
+  $('count').textContent = 'دخل من الجهاز ده: ' + entered;
+  busy = false;
+}
+
+async function start() {
+  $('login').style.display = 'none'; $('app').style.display = 'block';
+  $('who').textContent = me.name;
+  try {
+    camera = new Html5Qrcode('reader', {formatsToSupport: [Html5QrcodeSupportedFormats.QR_CODE,
+      Html5QrcodeSupportedFormats.CODE_128]});
+    await camera.start({facingMode: 'environment'}, {fps: 10}, text => {
+      if (busy || text === last) return;
+      last = text; setTimeout(() => { if (last === text) last = ''; }, 6000);
+      check(text);
+    });
+  } catch (e) {
+    camera = null;
+    $('reader').textContent = 'الكاميرا مش شغالة. وافق على إذن الكاميرا وافتح الصفحة تاني.';
+  }
+}
+
+function leave() {
+  me = null; sessionStorage.removeItem('bogy');
+  if (camera) camera.stop().catch(() => {});
+  camera = null;
+  $('app').style.display = 'none'; $('login').style.display = 'block';
+}
+
+$('login').onsubmit = async e => {
+  e.preventDefault();
+  $('enter').disabled = true; $('enter').textContent = 'بيدخل...';
+  try {
+    me = await api('login', $('name').value, $('password').value);
+    $('password').value = '';
+    sessionStorage.setItem('bogy', JSON.stringify(me));
+    await start();
+  } catch (error) { show('#8a5a00', [error.message.replace(/^Error: /, '')]); }
+  $('enter').disabled = false; $('enter').textContent = 'دخول';
+};
+$('logout').onclick = leave;
+$('check').onclick = () => { check($('manual').value); $('manual').value = ''; };
+$('manual').onkeydown = e => { if (e.key === 'Enter') $('check').click(); };
+if (me) start();
+</script>
+</body>
+</html>
