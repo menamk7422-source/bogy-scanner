@@ -17,6 +17,9 @@ h2{color:#e0a93b}
 details{max-width:420px;margin:12px auto;background:#12264a;border-radius:10px;padding:10px}
 summary{cursor:pointer;font-weight:bold;color:#e0a93b}
 .user{display:flex;gap:8px;align-items:center;border-top:1px solid #2a3b5c}.user span{flex:1;text-align:right}.user button{width:auto;padding:8px 14px}
+#alerts{position:fixed;top:0;left:0;right:0;z-index:10;max-height:100%;overflow:auto}
+#alerts div{background:#b3261e;border-bottom:3px solid #fff;padding:16px;font-size:20px;font-weight:bold;white-space:pre-line}
+#alerts div.soft{background:#8a5a00}
 #eventBox{max-width:420px;margin:12px auto}#counts{font-size:20px;font-weight:bold;white-space:pre-line}
 </style>
 </head>
@@ -37,6 +40,7 @@ summary{cursor:pointer;font-weight:bold;color:#e0a93b}
 <input id="manual" placeholder="أو اكتب الكود" dir="ltr" autocomplete="off">
 <button id="check">تأكيد الكود</button>
 <p id="count"></p>
+<p id="sync"></p>
 <div id="admin" hidden>
 <details id="statsBox">
 <summary>متابعة الدخول</summary>
@@ -50,12 +54,13 @@ summary{cursor:pointer;font-weight:bold;color:#e0a93b}
 <button id="addEvent">ضيف الإيفنت</button>
 </details>
 <details>
-<summary>توليد تيكتات</summary>
+<summary id="genTitle">توليد تيكتات</summary>
 <input id="amount" type="number" min="1" max="3000" placeholder="العدد">
 <select id="type"><option>طالب</option><option>مرافق</option></select>
 <button id="generate">ولّد تيكتات جديدة</button>
 <button id="export" class="plain">نزّل كل أكواد النوع ده</button>
 <a id="download" class="button" style="display:none">⬇️ نزّل الملف لبرنامج بوجي</a>
+<p id="fileNote"></p>
 </details>
 <details>
 <summary>شيل تسجيل تذكرة</summary>
@@ -76,6 +81,7 @@ summary{cursor:pointer;font-weight:bold;color:#e0a93b}
 <button id="logout">خروج</button>
 </section>
 <div id="result"></div>
+<div id="alerts"></div>
 <script>
 const API = 'https://script.google.com/macros/s/AKfycbyO4g4gtO3jQXkM5T27L-mBz3PV_8eVkbxHwplafNiCZRR7t0AXba68Z8tQTbYpxAQ/exec';
 const $ = id => document.getElementById(id);
@@ -123,8 +129,74 @@ const time12 = t => String(t).replace(/(\d{1,2}):(\d{2})/, (m, h, min) => (h % 1
 
 function hide() { clearTimeout(timer); $('result').style.display = 'none'; }
 
+// Instant mode: the phone keeps the ticket list, answers from it at once and records on the server afterwards.
+let tickets = new Map(), sending = false, queue = [];
+const mine = new Map(); // hashes this phone let in, so an older list can't bring them back as unused
+try { queue = JSON.parse(localStorage.getItem('bogy-queue')) || []; } catch (e) {}
+for (const q of queue) mine.set(q.hash, q);
+const clean = code => String(code).toUpperCase().replace(/[^A-Z0-9]/g, '');
+const gateEvent = () => me.role === 'admin' ? $('event').value : me.event;
+
+async function hashOf(code) {
+const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(code));
+return Array.from(new Uint8Array(bytes), b => b.toString(16).padStart(2, '0')).join('').slice(0, 24);
+}
+
+function saveQueue() {
+try { localStorage.setItem('bogy-queue', JSON.stringify(queue)); } catch (e) {}
+$('sync').textContent = queue.length ? '⬆️ لسه بيتبعت للشيت: ' + queue.length : '';
+}
+
+async function refreshList() {
+if (!me) return;
+const from = Date.now();
+const list = await call('ticketList');
+tickets = new Map(list.map(([hash, name, type, time, by, event]) => [hash, {name, type, time, by, event}]));
+for (const [hash, m] of mine) {
+const t = tickets.get(hash);
+if (t && (!m.done || m.done > from)) { t.time = m.time; t.by = m.by; }
+}
+}
+
+function alertGate(lines, soft) {
+const box = Object.assign(document.createElement('div'), {textContent: lines.filter(Boolean).join('\n') + '\n(دوس علشان تقفل)'});
+if (soft) box.className = 'soft';
+box.onclick = () => box.remove();
+$('alerts').appendChild(box);
+sounds.bad(); navigator.vibrate?.([300, 100, 300, 100, 300]);
+}
+
+// sends what was let in, one at a time, and keeps trying while there is no network
+async function send() {
+if (sending || !me) return;
+sending = true;
+while (me && queue.length) {
+const q = queue[0];
+try {
+const r = await api('scan', me.token, q.code, q.event);
+const m = mine.get(q.hash);
+if (m) m.done = Date.now();
+const who = r.name || r.code;
+if (r.status === 'used') {
+const retried = q.tries && r.by === me.name;
+alertGate([retried ? '⚠️ اتأكد: يمكن اتسجلت من محاولة قبلها' : '⛔ خد بالك! التذكرة دي اتمسحت قبل كده',
+who, 'الساعة ' + time12(r.time), 'بواسطة ' + r.by], retried);
+} else if (r.status !== 'ok') alertGate(['⛔ خد بالك! التذكرة دي السيرفر رفضها', who]);
+queue.shift(); saveQueue();
+} catch (e) {
+if (e.message.includes('LOGIN')) { leave(); show('#8a5a00', ['الجلسة خلصت، ادخل تاني علشان الباقي يتبعت']); }
+else { q.tries = (q.tries || 0) + 1; saveQueue(); }
+break;
+}
+}
+sending = false;
+}
+setInterval(send, 4000);
+addEventListener('online', send);
+setInterval(() => { if (!document.hidden) refreshList().catch(() => {}); }, 20000);
+
 // never blocks the camera: the next ticket replaces whatever is on screen
-function show(color, lines, action) {
+function show(color, lines, action, stay) {
 hide();
 const box = $('result');
 box.replaceChildren(...lines.filter(Boolean).map(t => Object.assign(document.createElement('div'), {textContent: t})));
@@ -134,14 +206,30 @@ if (action) {
 const button = Object.assign(document.createElement('button'), {textContent: action.label, className: 'plain'});
 button.onclick = e => { e.stopPropagation(); hide(); action.run(); };
 box.appendChild(button);
-} else timer = setTimeout(hide, color === '#178a3a' ? 1200 : 3000);
+} else if (!stay) timer = setTimeout(hide, color === '#178a3a' ? 1200 : 3000);
 }
 
 async function check(code) {
 code = String(code || '').trim();
 if (busy || !code || !me) return;
-busy = true; hide(); sounds.read(); $('count').textContent = '⏳ بيتأكد...';
+busy = true; hide();
 try {
+const key = clean(code), hash = await hashOf(key), t = tickets.get(hash), only = gateEvent();
+if (t && !t.time && !(only && t.event !== only)) {
+const now = new Date(), two = n => String(n).padStart(2, '0');
+t.time = two(now.getHours()) + ':' + two(now.getMinutes()) + '  ' + two(now.getDate()) + '/' + two(now.getMonth() + 1);
+t.by = me.name;
+const item = {hash, code: key, event: only, time: t.time, by: me.name};
+queue.push(item); mine.set(hash, item); saveQueue();
+entered++; sounds.ok(); navigator.vibrate?.(100); show('#178a3a', ['✅ ادخل', t.name || key, t.type]);
+send();
+} else if (t && t.time && mine.has(hash) && !(only && t.event !== only)) {
+// let in by this phone a moment ago: no need to ask the server
+sounds.bad(); navigator.vibrate?.([200, 100, 200]);
+show('#b3261e', ['⛔ اتمسحت قبل كده', t.name || key, 'الساعة ' + time12(t.time), 'بواسطة ' + t.by],
+me.role === 'admin' ? {label: 'امسح التسجيل ده', run: () => remove(key)} : null);
+} else {
+sounds.read(); $('count').textContent = '⏳ بيتأكد...';
 const r = await api('scan', me.token, code, me.role === 'admin' ? $('event').value : me.event);
 if (r.status === 'ok') { entered++; sounds.ok(); navigator.vibrate?.(100); show('#178a3a', ['✅ ادخل', r.name || r.code, r.type]); }
 else {
@@ -152,6 +240,7 @@ show('#b3261e', r.status === 'used'
 : ['❌ تذكرة غير صحيحة', r.code],
 r.status === 'used' && me.role === 'admin' ? {label: 'امسح التسجيل ده', run: () => remove(r.code)} : null);
 }
+}
 } catch (e) {
 last = ''; // let the same ticket be read again
 sounds.bad();
@@ -160,7 +249,7 @@ else show('#8a5a00', [e.message.replace(/^Error: /, '') || 'مفيش اتصال'
 }
 $('count').textContent = 'دخل من الجهاز ده: ' + entered;
 busy = false;
-if (me && me.role === 'admin' && $('statsBox').open) stats().catch(() => {});
+if (me && me.role === 'admin' && $('statsBox').open && !queue.length) stats().catch(() => {});
 }
 
 async function start() {
@@ -168,6 +257,7 @@ $('login').style.display = 'none'; $('app').style.display = 'block';
 $('who').textContent = me.name + (me.event ? ' — ' + me.event : '');
 $('admin').hidden = $('eventBox').hidden = me.role !== 'admin';
 if (me.role === 'admin') call('listEvents').then(fillEvents, warn);
+saveQueue(); send(); refreshList().catch(() => {});
 try {
 camera = new Html5Qrcode('reader', {formatsToSupport: [Html5QrcodeSupportedFormats.QR_CODE,
 Html5QrcodeSupportedFormats.CODE_128],
@@ -184,6 +274,7 @@ $('reader').textContent = 'الكاميرا مش شغالة. وافق على إ�
 }
 
 function leave() {
+tickets = new Map(); $('alerts').replaceChildren();
 me = null; sessionStorage.removeItem('bogy');
 if (camera) camera.stop().catch(() => {});
 camera = null;
@@ -205,18 +296,21 @@ async function remove(code) {
 if (!confirm('تمسح تسجيل دخول التذكرة ' + code + '؟')) return;
 try {
 const done = await call('resetEntry', code);
+const hash = await hashOf(clean(code)), t = tickets.get(hash);
+mine.delete(hash); if (t) t.time = '';
 show(done ? '#178a3a' : '#b3261e', [done ? 'اتمسح التسجيل ✔' : 'الكود مش موجود']);
 $('reset').style.display = 'none'; $('found').textContent = '';
 if ($('statsBox').open) await stats();
 } catch (error) { warn(error); }
 }
 
-function offer(csv, name) {
+function offer(csv, kind, event) {
 const link = $('download');
 if (link.href) URL.revokeObjectURL(link.href);
 link.href = URL.createObjectURL(new Blob(['\ufeff' + csv], {type: 'text/csv;charset=utf-8'}));
-link.download = name;
+link.download = 'bogy-' + event.replace(/[\\\/:*?"<>|]+/g, '-') + '-' + kind + '.csv';
 link.style.display = 'block';
+$('fileNote').textContent = 'الملف ده فيه تذاكر إيفنت: ' + event;
 }
 
 async function working(button, work) {
@@ -231,7 +325,14 @@ try { saved = localStorage.getItem('bogy-event'); } catch (e) {}
 for (const id of ['event', 'userEvent']) $(id).replaceChildren(...names.map(n => new Option(n, n)));
 // the last chosen event, otherwise the newest one
 $('event').value = $('userEvent').value = names.includes(saved) ? saved : names[names.length - 1];
+showEvent();
 if ($('statsBox').open) stats().catch(warn);
+}
+
+function showEvent() {
+const event = $('event').value;
+$('genTitle').textContent = 'توليد تيكتات لإيفنت: ' + event;
+$('generate').textContent = 'ولّد تيكتات لإيفنت ' + event;
 }
 
 async function stats() {
@@ -269,7 +370,10 @@ await start();
 } catch (error) { warn(error); }
 $('enter').disabled = false; $('enter').textContent = 'دخول';
 };
-$('logout').onclick = leave;
+$('logout').onclick = () => {
+if (queue.length && !confirm('فيه ' + queue.length + ' تذكرة لسه متبعتتش للشيت. تخرج برضه؟')) return;
+leave();
+};
 $('check').onclick = () => { check($('manual').value); $('manual').value = ''; };
 $('manual').onkeydown = e => { if (e.key === 'Enter') $('check').click(); };
 $('generate').onclick = () => {
@@ -277,13 +381,15 @@ const amount = Number($('amount').value), type = $('type').value;
 const event = $('event').value;
 if (!(amount >= 1) || !confirm('تولّد ' + amount + ' تذكرة ' + type + ' لإيفنت ' + event + '؟')) return;
 working($('generate'), async () => {
-offer(await call('generateTickets', amount, type, event), 'bogy-' + (type === 'طالب' ? 'students' : 'guests') + '-new.csv');
+offer(await call('generateTickets', amount, type, event), (type === 'طالب' ? 'students' : 'guests') + '-new', event);
 $('amount').value = '';
+show('#178a3a', ['اتولد ' + amount + ' تذكرة ' + type + ' ✔', 'إيفنت: ' + event, '(دوس علشان تقفل)'], null, true);
+refreshList().catch(() => {});
 });
 };
 $('export').onclick = () => working($('export'), async () => {
-const type = $('type').value;
-offer(await call('exportTickets', type, $('event').value), 'bogy-' + (type === 'طالب' ? 'students' : 'guests') + '-all.csv');
+const type = $('type').value, event = $('event').value;
+offer(await call('exportTickets', type, event), (type === 'طالب' ? 'students' : 'guests') + '-all', event);
 });
 $('find').onclick = () => working($('find'), async () => {
 const r = await call('lookup', $('resetCode').value);
@@ -302,7 +408,8 @@ $('statsBox').ontoggle = () => { if ($('statsBox').open && me) stats().catch(war
 $('refresh').onclick = () => working($('refresh'), stats);
 $('event').onchange = () => {
 try { localStorage.setItem('bogy-event', $('event').value); } catch (e) {}
-$('download').style.display = 'none';
+$('download').style.display = 'none'; $('fileNote').textContent = '';
+showEvent();
 if ($('statsBox').open) stats().catch(warn);
 };
 $('addEvent').onclick = () => working($('addEvent'), async () => {
