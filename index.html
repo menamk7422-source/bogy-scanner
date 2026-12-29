@@ -54,7 +54,9 @@ summary{cursor:pointer;font-weight:bold;color:#e0a93b}
 <button id="addEvent">ضيف الإيفنت</button>
 </details>
 <details>
-<summary id="genTitle">توليد تيكتات</summary>
+<summary>توليد تيكتات</summary>
+<label for="genEvent">التيكتات دي لإيفنت</label>
+<select id="genEvent"></select>
 <input id="amount" type="number" min="1" max="3000" placeholder="العدد">
 <select id="type"><option>طالب</option><option>مرافق</option></select>
 <button id="generate">ولّد تيكتات جديدة</button>
@@ -322,16 +324,16 @@ button.disabled = false;
 function fillEvents(names) {
 let saved = null;
 try { saved = localStorage.getItem('bogy-event'); } catch (e) {}
-for (const id of ['event', 'userEvent']) $(id).replaceChildren(...names.map(n => new Option(n, n)));
+for (const id of ['event', 'userEvent', 'genEvent']) $(id).replaceChildren(...names.map(n => new Option(n, n)));
 // the last chosen event, otherwise the newest one
-$('event').value = $('userEvent').value = names.includes(saved) ? saved : names[names.length - 1];
+$('event').value = $('userEvent').value = $('genEvent').value = names.includes(saved) ? saved : names[names.length - 1];
 showEvent();
 if ($('statsBox').open) stats().catch(warn);
 }
 
 function showEvent() {
-const event = $('event').value;
-$('genTitle').textContent = 'توليد تيكتات لإيفنت: ' + event;
+const event = $('genEvent').value;
+$('download').style.display = 'none'; $('fileNote').textContent = '';
 $('generate').textContent = 'ولّد تيكتات لإيفنت ' + event;
 }
 
@@ -378,7 +380,7 @@ $('check').onclick = () => { check($('manual').value); $('manual').value = ''; }
 $('manual').onkeydown = e => { if (e.key === 'Enter') $('check').click(); };
 $('generate').onclick = () => {
 const amount = Number($('amount').value), type = $('type').value;
-const event = $('event').value;
+const event = $('genEvent').value;
 if (!(amount >= 1) || !confirm('تولّد ' + amount + ' تذكرة ' + type + ' لإيفنت ' + event + '؟')) return;
 working($('generate'), async () => {
 offer(await call('generateTickets', amount, type, event), (type === 'طالب' ? 'students' : 'guests') + '-new', event);
@@ -388,7 +390,7 @@ refreshList().catch(() => {});
 });
 };
 $('export').onclick = () => working($('export'), async () => {
-const type = $('type').value, event = $('event').value;
+const type = $('type').value, event = $('genEvent').value;
 offer(await call('exportTickets', type, event), (type === 'طالب' ? 'students' : 'guests') + '-all', event);
 });
 $('find').onclick = () => working($('find'), async () => {
@@ -408,10 +410,11 @@ $('statsBox').ontoggle = () => { if ($('statsBox').open && me) stats().catch(war
 $('refresh').onclick = () => working($('refresh'), stats);
 $('event').onchange = () => {
 try { localStorage.setItem('bogy-event', $('event').value); } catch (e) {}
-$('download').style.display = 'none'; $('fileNote').textContent = '';
+$('genEvent').value = $('event').value;
 showEvent();
 if ($('statsBox').open) stats().catch(warn);
 };
+$('genEvent').onchange = showEvent;
 $('addEvent').onclick = () => working($('addEvent'), async () => {
 const name = $('newEvent').value.trim();
 const events = await call('addEvent', name);
