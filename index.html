@@ -73,40 +73,72 @@ if (reply.error) throw new Error(reply.error);
 return reply.result;
 }
 
+let audio = null, timer = null;
+// phones only allow sound after a touch, so wake the audio up on every tap
+function wake() {
+try {
+if (navigator.audioSession) navigator.audioSession.type = 'playback';
+audio = audio || new (window.AudioContext || window.webkitAudioContext)();
+if (audio.state !== 'running') audio.resume();
+} catch (e) {}
+}
+['pointerdown', 'keydown'].forEach(n => document.addEventListener(n, wake));
+
+function tone(notes, type) {
+if (!audio) return;
+let at = audio.currentTime;
+for (const [freq, length] of notes) {
+const osc = audio.createOscillator(), gain = audio.createGain();
+osc.type = type; osc.frequency.value = freq;
+gain.gain.setValueAtTime(0.5, at); gain.gain.exponentialRampToValueAtTime(0.01, at + length);
+osc.connect(gain); gain.connect(audio.destination);
+osc.start(at); osc.stop(at + length); at += length + 0.03;
+}
+}
+const sounds = {
+read: () => tone([[900, 0.05]], 'sine'),
+ok: () => tone([[880, 0.12], [1320, 0.25]], 'sine'),
+bad: () => tone([[220, 0.3], [180, 0.45]], 'square')
+};
+
+// the server sends "HH:mm  dd/MM"
+const time12 = t => String(t).replace(/(\d{1,2}):(\d{2})/, (m, h, min) => (h % 12 || 12) + ':' + min + (h < 12 ? ' ص' : ' م'));
+
+function hide() { clearTimeout(timer); $('result').style.display = 'none'; }
+
+// never blocks the camera: the next ticket replaces whatever is on screen
 function show(color, lines, action) {
+hide();
 const box = $('result');
 box.replaceChildren(...lines.filter(Boolean).map(t => Object.assign(document.createElement('div'), {textContent: t})));
 box.style.background = color; box.style.display = 'flex';
-return new Promise(done => {
-let timer = null;
-const close = () => { clearTimeout(timer); box.style.display = 'none'; box.onclick = null; done(); };
+box.onclick = hide;
 if (action) {
 const button = Object.assign(document.createElement('button'), {textContent: action.label, className: 'plain'});
-button.onclick = e => { e.stopPropagation(); close(); action.run(); };
+button.onclick = e => { e.stopPropagation(); hide(); action.run(); };
 box.appendChild(button);
-} else timer = setTimeout(close, color === '#178a3a' ? 1500 : 4000);
-box.onclick = close;
-});
+} else timer = setTimeout(hide, color === '#178a3a' ? 1200 : 3000);
 }
 
 async function check(code) {
 code = String(code || '').trim();
 if (busy || !code || !me) return;
-busy = true; $('count').textContent = 'بيتأكد...';
+busy = true; hide(); sounds.read(); $('count').textContent = '⏳ بيتأكد...';
 try {
 const r = await api('scan', me.token, code);
-if (r.status === 'ok') { entered++; navigator.vibrate?.(100); await show('#178a3a', ['✅ ادخل', r.name || r.code, r.type]); }
+if (r.status === 'ok') { entered++; sounds.ok(); navigator.vibrate?.(100); show('#178a3a', ['✅ ادخل', r.name || r.code, r.type]); }
 else {
-navigator.vibrate?.([200, 100, 200]);
-await show('#b3261e', r.status === 'used'
-? ['⛔ اتمسحت قبل كده', r.name || r.code, 'الساعة ' + r.time, 'بواسطة ' + r.by]
+sounds.bad(); navigator.vibrate?.([200, 100, 200]);
+show('#b3261e', r.status === 'used'
+? ['⛔ اتمسحت قبل كده', r.name || r.code, 'الساعة ' + time12(r.time), 'بواسطة ' + r.by]
 : ['❌ تذكرة غير صحيحة', r.code],
 r.status === 'used' && me.role === 'admin' ? {label: 'امسح التسجيل ده', run: () => remove(r.code)} : null);
 }
 } catch (e) {
 last = ''; // let the same ticket be read again
-if (e.message.includes('LOGIN')) { leave(); await show('#8a5a00', ['الجلسة خلصت، ادخل تاني']); }
-else await show('#8a5a00', [e.message.replace(/^Error: /, '') || 'مفيش اتصال']);
+sounds.bad();
+if (e.message.includes('LOGIN')) { leave(); show('#8a5a00', ['الجلسة خلصت، ادخل تاني']); }
+else show('#8a5a00', [e.message.replace(/^Error: /, '') || 'مفيش اتصال']);
 }
 $('count').textContent = 'دخل من الجهاز ده: ' + entered;
 busy = false;
@@ -118,8 +150,9 @@ $('who').textContent = me.name;
 $('admin').hidden = me.role !== 'admin';
 try {
 camera = new Html5Qrcode('reader', {formatsToSupport: [Html5QrcodeSupportedFormats.QR_CODE,
-Html5QrcodeSupportedFormats.CODE_128]});
-await camera.start({facingMode: 'environment'}, {fps: 10}, text => {
+Html5QrcodeSupportedFormats.CODE_128],
+experimentalFeatures: {useBarCodeDetectorIfSupported: true}});
+await camera.start({facingMode: 'environment'}, {fps: 25, disableFlip: true}, text => {
 if (busy || text === last) return;
 last = text; setTimeout(() => { if (last === text) last = ''; }, 6000);
 check(text);
@@ -152,7 +185,7 @@ async function remove(code) {
 if (!confirm('تمسح تسجيل دخول التذكرة ' + code + '؟')) return;
 try {
 const done = await call('resetEntry', code);
-await show(done ? '#178a3a' : '#b3261e', [done ? 'اتمسح التسجيل ✔' : 'الكود مش موجود']);
+show(done ? '#178a3a' : '#b3261e', [done ? 'اتمسح التسجيل ✔' : 'الكود مش موجود']);
 $('reset').style.display = 'none'; $('found').textContent = '';
 } catch (error) { warn(error); }
 }
@@ -210,7 +243,7 @@ offer(await call('exportTickets', type), 'bogy-' + (type === 'طالب' ? 'stude
 $('find').onclick = () => working($('find'), async () => {
 const r = await call('lookup', $('resetCode').value);
 $('found').textContent = !r ? 'الكود مش موجود'
-: (r.name || r.code) + ' — ' + r.type + ' — ' + (r.time ? 'دخل الساعة ' + r.time + ' (' + r.by + ')' : 'لسه مدخلش');
+: (r.name || r.code) + ' — ' + r.type + ' — ' + (r.time ? 'دخل الساعة ' + time12(r.time) + ' (' + r.by + ')' : 'لسه مدخلش');
 $('reset').style.display = r && r.time ? 'block' : 'none';
 $('reset').onclick = () => remove(r.code);
 });
